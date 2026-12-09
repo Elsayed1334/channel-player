@@ -16,7 +16,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -25,19 +24,25 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class MainActivity extends Activity {
 
     static final int REQ_OPEN = 42;
+    static final int REQ_OPEN_TYPED = 43;
     static final int BG = 0xFF0E1220;
     static final int CARD = 0xFF1A2035;
     static final int TXT = 0xFFF2F5FF;
@@ -46,8 +51,8 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     ListView list;
     EditText search;
-    TextView fileLabel, emptyTitle;
-    Button pickBtn, urlBtn, changeBtn;
+    TextView fileLabel;
+    Button pickBtn, typedBtn, urlBtn, changeBtn;
     LinearLayout emptyBox;
     final List<Ch> all = new ArrayList<>();
     final List<Row> rows = new ArrayList<>();
@@ -63,6 +68,17 @@ public class MainActivity extends Activity {
         Ch ch;
         boolean isHeader() { return header != null; }
     }
+
+    static class Diag {
+        long bytes = -1;
+        int lines = 0;
+        String l1 = "";
+        String l2 = "";
+        String err = null;
+        String source = "";
+    }
+
+    Diag lastDiag = new Diag();
 
     @Override
     protected void onCreate(Bundle b) {
@@ -92,8 +108,7 @@ public class MainActivity extends Activity {
         title.setTextColor(TXT);
         title.setTextSize(22);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        bar.addView(title, tp);
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         changeBtn = new Button(this);
         changeBtn.setText("تغيير الملف");
@@ -151,14 +166,14 @@ public class MainActivity extends Activity {
         emptyBox.setGravity(Gravity.CENTER);
         emptyBox.setPadding(dp(24), dp(24), dp(24), dp(24));
         emptyBox.setBackgroundColor(BG);
-        emptyTitle = new TextView(this);
+        TextView emptyTitle = new TextView(this);
         emptyTitle.setText("اختار ملف قنواتك\n(m3u أو m3u8)");
         emptyTitle.setTextColor(TXT);
         emptyTitle.setTextSize(18);
         emptyTitle.setGravity(Gravity.CENTER);
         emptyBox.addView(emptyTitle);
         TextView sub = new TextView(this);
-        sub.setText("هيفتح مستكشف الملفات، اختار الملف من التنزيلات أو واتساب.");
+        sub.setText("هيفتح مستكشف الملفات، اختار الملف من التنزيلات أو من واتساب.");
         sub.setTextColor(0xFF9FB0D0);
         sub.setTextSize(13);
         sub.setGravity(Gravity.CENTER);
@@ -173,6 +188,18 @@ public class MainActivity extends Activity {
         pickBtn.setPadding(dp(28), dp(14), dp(28), dp(14));
         pickBtn.setOnClickListener(v -> pickFile());
         emptyBox.addView(pickBtn);
+
+        typedBtn = new Button(this);
+        typedBtn.setText("اختر من التنزيلات");
+        typedBtn.setTextSize(14);
+        typedBtn.setBackgroundColor(0xFF2A3350);
+        typedBtn.setTextColor(TXT);
+        typedBtn.setPadding(dp(24), dp(12), dp(24), dp(12));
+        typedBtn.setOnClickListener(v -> pickFileTyped());
+        LinearLayout.LayoutParams tbp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tbp.setMargins(0, dp(14), 0, 0);
+        emptyBox.addView(typedBtn, tbp);
+
         root.addView(emptyBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return root;
     }
@@ -188,7 +215,6 @@ public class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/x-mpegurl", "application/x-mpegurl", "application/vnd.apple.mpegurl", "text/plain", "application/octet-stream"});
         try {
             startActivityForResult(i, REQ_OPEN);
         } catch (Exception e) {
@@ -196,10 +222,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void pickFileTyped() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "audio/x-mpegurl", "application/x-mpegurl", "application/vnd.apple.mpegurl",
+                "audio/mpegurl", "text/plain", "text/*", "application/octet-stream"});
+        try {
+            startActivityForResult(i, REQ_OPEN_TYPED);
+        } catch (Exception e) {
+            pickFile();
+        }
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != REQ_OPEN || res != RESULT_OK || data == null || data.getData() == null) return;
+        if ((req != REQ_OPEN && req != REQ_OPEN_TYPED) || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri u = data.getData();
         try {
             getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -218,12 +258,74 @@ public class MainActivity extends Activity {
                 .setView(in)
                 .setPositiveButton("تحميل", (d, w) -> {
                     String u = in.getText().toString().trim();
-                    if (!u.startsWith("http")) { Toast.makeText(this, "الرابط لازم يبدأ بـ http", Toast.LENGTH_SHORT).show(); return; }
+                    if (!u.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) {
+                        Toast.makeText(this, "الرابط لازم يبدأ بـ http", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     prefs.edit().putString("url", u).remove("uri").apply();
                     load();
                 })
                 .setNegativeButton("إلغاء", null)
                 .show();
+    }
+
+    private String displayName(Uri u) {
+        try {
+            android.database.Cursor c = getContentResolver().query(u, null, null, null, null);
+            if (c != null) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (c.moveToFirst() && idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) { c.close(); return n.trim(); }
+                }
+                c.close();
+            }
+        } catch (Exception ignored) {}
+        String p = u.getLastPathSegment();
+        if (p != null && p.contains(".") && !p.startsWith("document")) return Uri.decode(p);
+        return "قائمة القنوات";
+    }
+
+    private byte[] readAll(Uri u) throws Exception {
+        InputStream is;
+        try {
+            is = getContentResolver().openInputStream(u);
+        } catch (Exception e) {
+            is = null;
+        }
+        if (is == null) {
+            android.content.res.AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(u, "r");
+            if (afd == null) throw new IOException("البروفايدر مش بيرجّع ملف");
+            is = afd.createInputStream();
+        }
+        if (is == null) throw new IOException("مش قادر أفتح الملف");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+        try { is.close(); } catch (Exception ignored) {}
+        return bos.toByteArray();
+    }
+
+    private String decode(byte[] b) {
+        if (b.length >= 3 && (b[0] & 0xFF) == 0xEF && (b[1] & 0xFF) == 0xBB && (b[2] & 0xFF) == 0xBF)
+            return new String(b, 3, b.length - 3, StandardCharsets.UTF_8);
+        if (b.length >= 2 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xFE)
+            return new String(b, 2, b.length - 2, StandardCharsets.UTF_16LE);
+        if (b.length >= 2 && (b[0] & 0xFF) == 0xFE && (b[1] & 0xFF) == 0xFF)
+            return new String(b, 2, b.length - 2, StandardCharsets.UTF_16BE);
+        try {
+            CharsetDecoder d = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            return d.decode(ByteBuffer.wrap(b)).toString();
+        } catch (Exception e1) {
+            try {
+                return new String(b, "windows-1256");
+            } catch (Exception e2) {
+                return new String(b, StandardCharsets.ISO_8859_1);
+            }
+        }
     }
 
     private void load() {
@@ -232,82 +334,164 @@ public class MainActivity extends Activity {
         final String uri = prefs.getString("uri", null);
         final String url = prefs.getString("url", null);
         new Thread(() -> {
-            String label;
+            Diag diag = new Diag();
+            String label = "قائمة القنوات";
             List<Ch> parsed = new ArrayList<>();
             try {
+                String text;
                 if (uri != null) {
-                    label = uri.substring(uri.lastIndexOf('/') + 1);
-                    label = Uri.decode(label);
-                    InputStream is = getContentResolver().openInputStream(Uri.parse(uri));
-                    parsed = parse(new BufferedReader(new InputStreamReader(is, "UTF-8")));
-                    is.close();
+                    Uri u = Uri.parse(uri);
+                    label = displayName(u);
+                    byte[] bytes = readAll(u);
+                    diag.bytes = bytes.length;
+                    diag.source = "ملف";
+                    text = decode(bytes);
                 } else {
-                    label = url;
+                    label = "قائمة من رابط";
                     HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(20000);
                     c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
                     c.setInstanceFollowRedirects(true);
-                    parsed = parse(new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8")));
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    InputStream in = c.getInputStream();
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                    in.close();
+                    byte[] bytes = bos.toByteArray();
+                    diag.bytes = bytes.length;
+                    diag.source = "رابط";
+                    text = decode(bytes);
                     c.disconnect();
                 }
+                parsed = parse(text, diag);
             } catch (Exception e) {
-                final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-                ui.post(() -> {
-                    fileLabel.setText("فشل تحميل القائمة");
-                    Toast.makeText(this, "مش قادر أقرا الملف: " + msg, Toast.LENGTH_LONG).show();
-                    showEmpty(all.isEmpty());
-                });
-                return;
+                diag.err = (e.getMessage() == null ? e.toString() : e.getMessage());
             }
             final List<Ch> out = parsed;
             final String lab = label;
+            final Diag dg = diag;
             ui.post(() -> {
-                all.clear();
-                all.addAll(out);
-                fileLabel.setText(lab + "  ·  " + out.size() + " قناة");
-                if (out.isEmpty()) {
-                    Toast.makeText(this, "الملف مفيهوش قنوات", Toast.LENGTH_LONG).show();
-                    showEmpty(true);
-                } else {
+                lastDiag = dg;
+                if (!out.isEmpty()) {
+                    all.clear();
+                    all.addAll(out);
+                    fileLabel.setText(lab + "  ·  " + out.size() + " قناة");
                     filter(search.getText().toString());
+                } else {
+                    fileLabel.setText(lab + "  ·  0 قناة");
+                    if (all.isEmpty()) showEmpty(true);
+                    showDiag(lab);
                 }
             });
         }).start();
     }
 
-    private List<Ch> parse(BufferedReader r) throws Exception {
+    private void showDiag(String label) {
+        Diag d = lastDiag;
+        StringBuilder sb = new StringBuilder();
+        sb.append("الملف: ").append(label).append("\n");
+        sb.append("المصدر: ").append(d.source).append("\n");
+        sb.append("البايتات: ").append(d.bytes).append("\n");
+        sb.append("عدد السطور: ").append(d.lines).append("\n");
+        if (d.err != null) sb.append("خطأ: ").append(d.err).append("\n");
+        sb.append("\nأول سطرين:\n").append(d.l1).append("\n").append(d.l2);
+        final String msg = sb.toString();
+        new AlertDialog.Builder(this)
+                .setTitle("مفيش قنوات في الملف")
+                .setMessage(msg)
+                .setPositiveButton("نسخ", (dd, w) -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("diag", msg));
+                    Toast.makeText(this, "اتنسخ، ابعته", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("ملف تاني", (dd, w) -> pickFileTyped())
+                .setNegativeButton("إغلاق", null)
+                .show();
+    }
+
+    private List<Ch> parse(String text, Diag diag) {
         List<Ch> out = new ArrayList<>();
-        String line;
+        if (text == null) return out;
+        text = text.replace("\r\n", "\n").replace('\r', '\n');
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
+        String[] lines = text.split("\n", -1);
+        diag.lines = lines.length;
+        int seen = 0;
+        for (String raw : lines) {
+            String t = raw.trim();
+            if (t.isEmpty()) continue;
+            if (seen == 0) diag.l1 = clip(t);
+            else if (seen == 1) { diag.l2 = clip(t); break; }
+            seen++;
+        }
         String pendingName = null, pendingGroup = null;
-        while ((line = r.readLine()) != null) {
-            line = line.trim();
+        for (String raw : lines) {
+            String line = raw.trim();
             if (line.isEmpty()) continue;
-            if (line.startsWith("#EXTINF")) {
+            if (line.toUpperCase(Locale.ROOT).startsWith("#EXTINF")) {
                 pendingGroup = attr(line, "group-title");
                 pendingName = attr(line, "tvg-name");
                 int c = line.lastIndexOf(',');
                 String tail = c >= 0 ? line.substring(c + 1).trim() : "";
                 if (!tail.isEmpty()) pendingName = tail;
                 if (pendingName == null || pendingName.isEmpty()) pendingName = "قناة";
-            } else if (!line.startsWith("#")) {
-                if (pendingName != null && (line.startsWith("http://") || line.startsWith("https://"))) {
+                continue;
+            }
+            if (line.startsWith("#")) continue;
+            if (pendingName != null) {
+                Ch ch = new Ch();
+                ch.name = pendingName;
+                ch.group = (pendingGroup == null || pendingGroup.isEmpty()) ? "قنوات أخرى" : pendingGroup;
+                ch.url = line;
+                out.add(ch);
+                pendingName = null;
+                pendingGroup = null;
+            }
+        }
+        if (out.isEmpty()) {
+            String prev = null;
+            for (String raw : lines) {
+                String line = raw.trim();
+                if (line.isEmpty()) continue;
+                if (line.startsWith("#")) {
+                    if (line.toUpperCase(Locale.ROOT).startsWith("#EXTINF")) {
+                        int c = line.lastIndexOf(',');
+                        prev = c >= 0 ? line.substring(c + 1).trim() : null;
+                    }
+                    continue;
+                }
+                if (line.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) {
                     Ch ch = new Ch();
-                    ch.name = pendingName;
-                    ch.group = (pendingGroup == null || pendingGroup.isEmpty()) ? "قنوات أخرى" : pendingGroup;
+                    ch.name = (prev == null || prev.isEmpty()) ? tailOf(line) : prev;
+                    ch.group = "قنوات أخرى";
                     ch.url = line;
                     out.add(ch);
                 }
-                pendingName = null;
-                pendingGroup = null;
+                prev = null;
             }
         }
         return out;
     }
 
+    private String tailOf(String u) {
+        String s = u;
+        int q = s.indexOf('?');
+        if (q > 0) s = s.substring(0, q);
+        int sl = s.lastIndexOf('/');
+        String t = sl >= 0 ? s.substring(sl + 1) : s;
+        if (t.isEmpty()) t = s;
+        return t.length() > 40 ? t.substring(0, 40) : t;
+    }
+
+    private String clip(String t) {
+        return t.length() > 160 ? t.substring(0, 160) + "…" : t;
+    }
+
     private String attr(String line, String key) {
         String k = key + "=\"";
-        int i = line.indexOf(k);
+        int i = line.toLowerCase(Locale.ROOT).indexOf(k.toLowerCase(Locale.ROOT));
         if (i < 0) return null;
         int s = i + k.length();
         int e = line.indexOf('"', s);

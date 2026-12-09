@@ -80,15 +80,64 @@ public class MainActivity extends Activity {
 
     Diag lastDiag = new Diag();
 
+    Uri pendingView = null;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("player", MODE_PRIVATE);
         setContentView(buildUi());
+        Uri v = viewUriFrom(getIntent());
         String uri = prefs.getString("uri", null);
         String url = prefs.getString("url", null);
-        if (uri != null || url != null) load();
+        boolean cached = prefs.getBoolean("cached", false);
+        if (v != null) {
+            pendingView = v;
+            load();
+        } else if (uri != null || url != null || cached) load();
         else showEmpty(true);
+    }
+
+    private Uri viewUriFrom(Intent i) {
+        if (i == null) return null;
+        String a = i.getAction();
+        if (a == null) return null;
+        if (!a.equals(Intent.ACTION_VIEW) && !a.equals(Intent.ACTION_SEND)) return null;
+        Uri u = i.getData();
+        if (u == null && i.getClipData() != null && i.getClipData().getItemCount() > 0)
+            u = i.getClipData().getItemAt(0).getUri();
+        return u;
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        Uri v = viewUriFrom(i);
+        if (v != null) {
+            pendingView = v;
+            search.setText("");
+            load();
+        }
+    }
+
+    private byte[] readFile(java.io.File f) throws Exception {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        in.close();
+        return bos.toByteArray();
+    }
+
+    private void saveCache(byte[] bytes) {
+        try {
+            java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "last.m3u"));
+            out.write(bytes);
+            out.close();
+            prefs.edit().putBoolean("cached", true).remove("uri").apply();
+        } catch (Exception ignored) {}
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -331,20 +380,35 @@ public class MainActivity extends Activity {
     private void load() {
         showEmpty(false);
         fileLabel.setText("جارٍ تحميل القائمة...");
+        final Uri forced = pendingView;
         final String uri = prefs.getString("uri", null);
         final String url = prefs.getString("url", null);
+        final boolean cached = prefs.getBoolean("cached", false);
         new Thread(() -> {
             Diag diag = new Diag();
             String label = "قائمة القنوات";
             List<Ch> parsed = new ArrayList<>();
             try {
                 String text;
-                if (uri != null) {
+                if (forced != null) {
+                    label = displayName(forced);
+                    byte[] bytes = readAll(forced);
+                    diag.bytes = bytes.length;
+                    diag.source = "مفتوح من تطبيق تاني";
+                    text = decode(bytes);
+                    saveCache(bytes);
+                } else if (uri != null) {
                     Uri u = Uri.parse(uri);
                     label = displayName(u);
                     byte[] bytes = readAll(u);
                     diag.bytes = bytes.length;
                     diag.source = "ملف";
+                    text = decode(bytes);
+                } else if (cached) {
+                    label = "آخر قائمة";
+                    byte[] bytes = readFile(new java.io.File(getFilesDir(), "last.m3u"));
+                    diag.bytes = bytes.length;
+                    diag.source = "نسخة محفوظة";
                     text = decode(bytes);
                 } else {
                     label = "قائمة من رابط";
